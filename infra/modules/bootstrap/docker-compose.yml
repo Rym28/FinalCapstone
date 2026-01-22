@@ -1,0 +1,185 @@
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: banking-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: banking_system
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - banking-network
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-proot" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin:latest
+    container_name: phpmyadmin
+    ports:
+      - "8085:80"
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+      PMA_USER: root
+      PMA_PASSWORD: root
+    depends_on:
+      - mysql
+    networks:
+      - banking-network
+
+  eureka-server:
+    image: ${EUREKA_SERVER_IMAGE}
+    container_name: eureka-server
+    ports:
+      - "8761:8761"
+    networks:
+      - banking-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8761/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  api-gateway:
+    image: ${API_GATEWAY_IMAGE}
+    container_name: api-gateway
+    ports:
+      - "8080:8080"
+    depends_on:
+      - eureka-server
+    networks:
+      - banking-network
+    environment:
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
+
+  user-service:
+    image: ${USER_SERVICE_IMAGE}
+    container_name: user-service
+    ports:
+      - "8081:8081"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - banking-network
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/banking_system?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8081/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+
+  account-service:
+    image: ${ACCOUNT_SERVICE_IMAGE}
+    container_name: account-service
+    ports:
+      - "8082:8082"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - banking-network
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/banking_system?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8082/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  transaction-service:
+    image: ${TRANSACTION_SERVICE_IMAGE}
+    container_name: transaction-service
+    ports:
+      - "8083:8083"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      account-service:
+        condition: service_started
+    networks:
+      - banking-network
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/banking_system?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8083/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  appointment-service:
+    image: ${APPOINTMENT_SERVICE_IMAGE}
+    container_name: appointment-service
+    ports:
+      - "8084:8084"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    networks:
+      - banking-network
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/banking_system?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8084/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  db-seeder:
+    image: mysql:8.0
+    container_name: db-seeder
+    depends_on:
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      account-service:
+        condition: service_healthy
+      transaction-service:
+        condition: service_healthy
+      appointment-service:
+        condition: service_healthy
+    networks:
+      - banking-network
+    volumes:
+      - ./seed.sql:/seed.sql
+    entrypoint: >
+      sh -c "
+      echo 'Waiting for MySQL to be ready...' &&
+      until mysqladmin ping -h mysql -uroot -proot --silent; do
+        sleep 2;
+      done &&
+      echo 'Seeding database...' &&
+      mysql -h mysql -uroot -proot banking_system < /seed.sql &&
+      echo 'Database seeded successfully'
+      "
+
+volumes:
+  mysql_data:
+
+networks:
+  banking-network:
+    driver: bridge
